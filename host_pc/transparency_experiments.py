@@ -9,7 +9,6 @@ import csv
 import json
 import os
 import statistics
-import subprocess
 import time
 import uuid
 
@@ -72,7 +71,7 @@ def main():
     parser = argparse.ArgumentParser(description="Transparency, replication and overhead evaluation")
     parser.add_argument("--requests", type=int, default=30, help="paired gateway/direct submissions")
     parser.add_argument("--inject-failure", action="store_true",
-                        help="stop and restart one Compose worker to measure replica promotion")
+                        help="inject and clear a service fault through the worker API to measure replica promotion")
     args = parser.parse_args()
     if args.requests < 1:
         parser.error("--requests must be positive")
@@ -134,18 +133,16 @@ def main():
         if owner is None:
             raise RuntimeError("could not identify active owner for controlled failure")
         try:
-            subprocess.run(["docker", "compose", "stop", owner], cwd=ROOT, check=True,
-                           capture_output=True, text=True)
+            requests.post(f"{NODES[owner]}/chaos/inject", json={"type": "service"}, timeout=4).raise_for_status()
             time.sleep(1)
             started = time.perf_counter()
             recovered = requests.get(f"{GATEWAY}/api/slices/{pid}", timeout=8)
             recovery_ms = (time.perf_counter() - started) * 1000
             fault_result = {"attempted": True, "worker": owner, "recovered": recovered.ok,
                             "recovered_status": recovered.json().get("status") if recovered.ok else None,
-                            "recovery_ms": recovery_ms}
+                            "recovery_ms": recovery_ms, "fault_method": "worker service fault injection"}
         finally:
-            subprocess.run(["docker", "compose", "start", owner], cwd=ROOT, check=False,
-                           capture_output=True, text=True)
+            requests.post(f"{NODES[owner]}/chaos/clear", json={"type": "service"}, timeout=4)
 
     overhead_ms = statistics.mean(gateway_latencies) - statistics.mean(direct_latencies)
     summary = {

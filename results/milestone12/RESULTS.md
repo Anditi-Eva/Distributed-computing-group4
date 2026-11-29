@@ -20,6 +20,8 @@ The byte count covers application request/response bodies measured at the gatewa
 
 During the final run, Kafka inspection found 44 `file.replica_committed` records for 22 committed object versions across two workers. The edge Prometheus endpoint reported 22 replica commits and 81,935 committed bytes (including the CAS test object). Kafka emits one record per worker replica, keyed by transaction ID in the event payload; a downstream consumer can correlate the two replica acknowledgements.
 
+> **HDFS migration note:** These saved measurements predate HDFS integration. They are SQLite worker-replica results and are not HDFS benchmark results. Rerun `host_pc/storage_experiments.py` with HDFS running to produce direct WebHDFS verification measurements.
+
 ## Worker failure and repair trial
 
 With the edge worker stopped, the gateway reported degraded storage with only `core` healthy. A new file write succeeded with one replica, and its subsequent read returned the exact payload. After edge restarted, the next read returned the same content from two replicas and reported one read repair, confirming that the returning worker was brought up to the newer version. Both worker containers were healthy again after the trial.
@@ -32,6 +34,6 @@ The telecom integration smoke check uploaded a two-replica URLLC policy, created
 
 The repository also retains the earlier Milestone 5 coordinator and participant transaction experiments (2PC/3PC). The new file transaction path applies prepare/commit directly to the worker file replicas; it is not a claim that the standalone Milestone 5 coordinator is now the file store's transaction coordinator.
 
-The gateway and workers run as containers with durable named volumes. The file namespace is a compact replicated file/object abstraction backed by local SQLite BLOBs. It is not POSIX NFS or Hadoop HDFS. It currently has no tenant authentication/encryption and the single gateway remains a coordination and availability limit. Temporary test objects are removed from the visible `milestone12/` namespace after the benchmark; measured CSV/JSON artifacts remain here.
+The measurements above describe the earlier gateway/worker SQLite BLOB implementation. The current Compose configuration uses Apache HDFS for authoritative versioned file bytes; worker SQLite replicas retain transactional version/checksum metadata and repair records. New HDFS evidence must verify object bytes directly from WebHDFS. The HDFS cluster remains single-host and unauthenticated for this classroom deployment; the single gateway and NameNode are availability limits. Benchmark namespace objects and immutable HDFS versions remain until manually removed; no garbage collector is implemented.
 
 Raw measurements: `storage_measurements.csv` and `summary.json`.

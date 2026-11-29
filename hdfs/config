@@ -1,0 +1,7 @@
+CORE-SITE.XML_fs.defaultFS=hdfs://hdfs-namenode:8020
+HDFS-SITE.XML_dfs.namenode.rpc-address=hdfs-namenode:8020
+HDFS-SITE.XML_dfs.namenode.name.dir=file:///tmp/hadoop-hadoop/dfs/name
+HDFS-SITE.XML_dfs.datanode.data.dir=file:///tmp/hadoop-hadoop/dfs/data
+HDFS-SITE.XML_dfs.replication=2
+HDFS-SITE.XML_dfs.webhdfs.enabled=true
+HDFS-SITE.XML_dfs.client.use.datanode.hostname=true

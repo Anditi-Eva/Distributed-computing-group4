@@ -19,6 +19,7 @@ import requests
 from flask import Flask, Response, jsonify, request
 from prometheus_client import CONTENT_TYPE_LATEST, Counter, Gauge, Histogram, generate_latest
 from naming_service import PREFIX_TABLE, NamingService
+from webhdfs_store import HDFS_STORE, WebHdfsError, WebHdfsNotFound
 
 app = Flask(__name__)
 app.config["MAX_CONTENT_LENGTH"] = int(os.getenv("MAX_FILE_BYTES", str(16 * 1024 * 1024)))
@@ -312,6 +313,22 @@ def _file_records(path):
                                 })
             response.raise_for_status()
             repaired += 1
+    if HDFS_STORE is not None and winner["found"] and not winner["deleted"]:
+        try:
+            content = HDFS_STORE.read_version(path, highest)
+        except WebHdfsNotFound:
+            # One-time compatibility path for files already present in worker SQLite
+            # volumes before HDFS was enabled. Subsequent reads come from HDFS.
+            content = winner["content"]
+            HDFS_STORE.write_version(path, highest, content)
+        if hashlib.sha256(content).hexdigest() != winner["checksum"]:
+            raise RuntimeError(f"HDFS checksum mismatch for {path} version {highest}")
+        winner["content"] = content
+        stats = getattr(_storage_local, "stats", None)
+        if stats is not None:
+            # WebHDFS OPEN uses a NameNode redirect followed by a DataNode read.
+            stats[0] += 4
+            stats[1] += len(content)
     return winner, len(nodes), repaired
 
 
@@ -335,6 +352,15 @@ def _write_distributed_file(path, content=b"", expected_version=None, deleted=Fa
                 if not response.ok:
                     raise RuntimeError(f"{name} rejected file prepare: {response.text}")
                 prepared.append((name, base))
+            hdfs_object_path = None
+            if HDFS_STORE is not None and not deleted:
+                hdfs_object_path = HDFS_STORE.write_version(path, version + 1, content)
+                stats = getattr(_storage_local, "stats", None)
+                if stats is not None:
+                    # MKDIRS plus WebHDFS CREATE redirect/upload; DataNode pipeline
+                    # replication traffic is managed inside HDFS and not counted here.
+                    stats[0] += 6
+                    stats[1] += len(content)
         except Exception:
             for _name, base in prepared:
                 try:
@@ -364,7 +390,8 @@ def _write_distributed_file(path, content=b"", expected_version=None, deleted=Fa
             raise RuntimeError("file transaction had no commit acknowledgements")
         winner = committed[0][1]
         winner.update({"replica_count": len(committed), "transaction_id": tx_id,
-                       "consistency": "synchronous all-reachable replicas via single gateway"})
+                       "consistency": "synchronous worker metadata commit plus versioned HDFS data object",
+                       "hdfs_path": hdfs_object_path if not deleted else None})
         return winner
 
 
@@ -414,6 +441,8 @@ def put_distributed_file(file_path):
         return _storage_finish(jsonify({key: value for key, value in result.items() if key != "content"})), 201
     except ValueError as exc:
         return _storage_finish(jsonify({"status": "invalid_file", "message": str(exc)})), 400
+    except WebHdfsError as exc:
+        return _storage_finish(jsonify({"status": "hdfs_unavailable", "message": str(exc)})), 503
     except RuntimeError as exc:
         return _storage_finish(jsonify({"status": "conflict_or_unavailable", "message": str(exc)})), 409
     except (requests.RequestException, sqlite3.Error) as exc:
@@ -478,10 +507,19 @@ def list_distributed_files():
 @app.get("/api/storage/status")
 def distributed_storage_status():
     nodes = _healthy_nodes()
-    return jsonify({"storage": "replicated-worker-file-store", "healthy_nodes": [name for name, _, _ in nodes],
+    hdfs_status = None
+    if HDFS_STORE is not None:
+        try:
+            hdfs_status = HDFS_STORE.status()
+        except (WebHdfsError, requests.RequestException) as exc:
+            hdfs_status = {"available": False, "filesystem": "HDFS", "error": str(exc)}
+    return jsonify({"storage": "hdfs-with-replicated-worker-metadata" if HDFS_STORE else "replicated-worker-file-store",
+                    "hdfs": hdfs_status,
+                    "healthy_nodes": [name for name, _, _ in nodes],
                     "configured_nodes": list(NODES), "replication_factor": len(nodes),
                     "degraded": len(nodes) < len(NODES), "maximum_file_bytes": MAX_FILE_BYTES,
-                    "durability": "SQLite BLOBs on per-worker persistent Docker volumes"})
+                    "durability": "HDFS replicated blocks on persistent DataNode volumes" if HDFS_STORE else
+                                  "SQLite BLOBs on per-worker persistent Docker volumes"})
 
 
 def _broadcast_lookup(resource_id):

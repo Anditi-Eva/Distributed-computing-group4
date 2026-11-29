@@ -1,5 +1,6 @@
 services:
   kafka:
+    profiles: ["milestone12"]
     image: apache/kafka:3.9.1
     hostname: kafka
     ports:
@@ -23,7 +24,271 @@ services:
       test: ["CMD-SHELL", "/opt/kafka/bin/kafka-broker-api-versions.sh --bootstrap-server localhost:9092 >/dev/null 2>&1"]
       interval: 10s
       timeout: 10s
+      retries: 30
+      start_period: 60s
+    restart: unless-stopped
+
+  hdfs-namenode:
+    profiles: ["milestone12"]
+    image: apache/hadoop:3.5.0
+    hostname: hdfs-namenode
+    user: "0:0"
+    command:
+      - bash
+      - -lc
+      - >-
+        mkdir -p /tmp/hadoop-hadoop/dfs/name &&
+        chown -R hadoop:hadoop /tmp/hadoop-hadoop/dfs/name &&
+        if [ ! -f /tmp/hadoop-hadoop/dfs/name/current/VERSION ]; then
+          su -s /bin/bash hadoop -c '/opt/hadoop/bin/hdfs namenode -format -nonInteractive';
+        fi &&
+        exec su -s /bin/bash hadoop -c '/opt/hadoop/bin/hdfs namenode'
+    env_file:
+      - ./hdfs/config
+    environment:
+      HDFS_NAMENODE_OPTS: -Xmx512m
+      HADOOP_USER_NAME: hadoop
+    ports:
+      - "9870:9870"
+      - "8020:8020"
+    volumes:
+      - hdfs-namenode-data-v350:/tmp/hadoop-hadoop/dfs/name
+    healthcheck:
+      test: ["CMD-SHELL", "/opt/hadoop/bin/hdfs dfsadmin -safemode get 2>&1 | grep -q OFF"]
+      interval: 10s
+      timeout: 10s
+      retries: 30
+      start_period: 45s
+    restart: unless-stopped
+
+  hdfs-datanode-edge:
+    profiles: ["milestone12"]
+    image: apache/hadoop:3.5.0
+    hostname: hdfs-datanode-edge
+    user: "0:0"
+    command:
+      - bash
+      - -lc
+      - >-
+        mkdir -p /tmp/hadoop-hadoop/dfs/data &&
+        chown -R hadoop:hadoop /tmp/hadoop-hadoop/dfs/data &&
+        exec su -s /bin/bash hadoop -c '/opt/hadoop/bin/hdfs datanode'
+    env_file:
+      - ./hdfs/config
+    environment:
+      HDFS_DATANODE_OPTS: -Xmx512m
+      HADOOP_USER_NAME: hadoop
+      HDFS-SITE.XML_dfs.datanode.hostname: hdfs-datanode-edge
+    volumes:
+      - hdfs-datanode-edge-data-v350:/tmp/hadoop-hadoop/dfs/data
+    depends_on:
+      hdfs-namenode:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "ps -eo args | grep -q '[o]rg.apache.hadoop.hdfs.server.datanode.DataNode'"]
+      interval: 10s
+      timeout: 3s
       retries: 12
+      start_period: 60s
+    restart: unless-stopped
+
+  hdfs-datanode-core:
+    profiles: ["milestone12"]
+    image: apache/hadoop:3.5.0
+    hostname: hdfs-datanode-core
+    user: "0:0"
+    command:
+      - bash
+      - -lc
+      - >-
+        mkdir -p /tmp/hadoop-hadoop/dfs/data &&
+        chown -R hadoop:hadoop /tmp/hadoop-hadoop/dfs/data &&
+        exec su -s /bin/bash hadoop -c '/opt/hadoop/bin/hdfs datanode'
+    env_file:
+      - ./hdfs/config
+    environment:
+      HDFS_DATANODE_OPTS: -Xmx512m
+      HADOOP_USER_NAME: hadoop
+      HDFS-SITE.XML_dfs.datanode.hostname: hdfs-datanode-core
+    volumes:
+      - hdfs-datanode-core-data-v350:/tmp/hadoop-hadoop/dfs/data
+    depends_on:
+      hdfs-namenode:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "ps -eo args | grep -q '[o]rg.apache.hadoop.hdfs.server.datanode.DataNode'"]
+      interval: 10s
+      timeout: 3s
+      retries: 12
+      start_period: 60s
+    restart: unless-stopped
+
+  # Milestone 4 followers. Keep this pair opt-in so the lighter milestones do
+  # not need to start extra services.
+  consensus-edge:
+    profiles: ["milestone4"]
+    build:
+      context: ./worker_vms
+      dockerfile: Dockerfile
+    command: ["python", "concensus_node.py", "Edge", "5003", "consensus-core", "5004"]
+    ports:
+      - "5003:5003"
+    restart: unless-stopped
+
+  consensus-core:
+    profiles: ["milestone4"]
+    build:
+      context: ./worker_vms
+      dockerfile: Dockerfile
+    command: ["python", "concensus_node.py", "Core", "5004", "consensus-edge", "5003"]
+    ports:
+      - "5004:5004"
+    restart: unless-stopped
+
+  # Milestone 5 uses four isolated PostgreSQL schemas so edge/core and 2PC/3PC
+  # each retain independent participant state while sharing one small DB node.
+  transaction-db:
+    profiles: ["milestone5"]
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: telecom_slices
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: admin
+    volumes:
+      - transaction-data:/var/lib/postgresql/data
+      - ./docker/postgres/participant_schemas.sql:/docker-entrypoint-initdb.d/10-participant-schemas.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d telecom_slices"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+      start_period: 10s
+    restart: unless-stopped
+
+  transaction-edge-2pc:
+    profiles: ["milestone5"]
+    build:
+      context: ./worker_vms
+      dockerfile: Dockerfile
+    command: ["python", "participant_db.py", "6001"]
+    environment: &transaction_participant_env
+      DB_NAME: telecom_slices
+      DB_USER: postgres
+      DB_PASSWORD: admin
+      DB_HOST: transaction-db
+      DB_PORT: "5432"
+      DB_SCHEMA: edge_2pc
+      TRANSACTION_PROTOCOL: 2pc
+    ports:
+      - "6001:6001"
+    depends_on:
+      transaction-db:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:6001/health', timeout=2)"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+      start_period: 10s
+    restart: unless-stopped
+
+  transaction-core-2pc:
+    profiles: ["milestone5"]
+    build:
+      context: ./worker_vms
+      dockerfile: Dockerfile
+    command: ["python", "participant_db.py", "6002"]
+    environment:
+      <<: *transaction_participant_env
+      DB_SCHEMA: core_2pc
+    ports:
+      - "6002:6002"
+    depends_on:
+      transaction-db:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:6002/health', timeout=2)"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+      start_period: 10s
+    restart: unless-stopped
+
+  transaction-edge-3pc:
+    profiles: ["milestone5"]
+    build:
+      context: ./worker_vms
+      dockerfile: Dockerfile
+    command: ["python", "participant_3pc.py", "6003"]
+    environment:
+      <<: *transaction_participant_env
+      DB_SCHEMA: edge_3pc
+      TRANSACTION_PROTOCOL: 3pc
+    ports:
+      - "6003:6003"
+    depends_on:
+      transaction-db:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:6003/health', timeout=2)"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+      start_period: 10s
+    restart: unless-stopped
+
+  transaction-core-3pc:
+    profiles: ["milestone5"]
+    build:
+      context: ./worker_vms
+      dockerfile: Dockerfile
+    command: ["python", "participant_3pc.py", "6004"]
+    environment:
+      <<: *transaction_participant_env
+      DB_SCHEMA: core_3pc
+      TRANSACTION_PROTOCOL: 3pc
+    ports:
+      - "6004:6004"
+    depends_on:
+      transaction-db:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:6004/health', timeout=2)"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+      start_period: 10s
+    restart: unless-stopped
+
+  # Milestone 6 standalone resource-graph workers.
+  concurrency-edge:
+    profiles: ["milestone6"]
+    build:
+      context: ./worker_vms
+      dockerfile: Dockerfile
+    command: ["python", "concurrent_worker.py", "edge", "1", "1", "7001", "8000"]
+    ports:
+      - "7001:7001"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:7001/api/status', timeout=2)"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+    restart: unless-stopped
+
+  concurrency-core:
+    profiles: ["milestone6"]
+    build:
+      context: ./worker_vms
+      dockerfile: Dockerfile
+    command: ["python", "concurrent_worker.py", "core", "1", "1", "7001", "8000"]
+    ports:
+      - "7002:7001"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:7001/api/status', timeout=2)"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
     restart: unless-stopped
 
   edge:
@@ -38,7 +303,7 @@ services:
       PEER_HOST: core
       PEER_PORT: 5002
       PROM_PORT: 8000
-      KAFKA_BOOTSTRAP_SERVERS: kafka:9092
+      KAFKA_BOOTSTRAP_SERVERS: ${KAFKA_BOOTSTRAP_SERVERS:-}
       SHARED_STATE_DB: /data/shared-state.sqlite3
       FILE_STORE_DB: /files/distributed-files.sqlite3
       MAX_FILE_BYTES: 16777216
@@ -53,9 +318,6 @@ services:
       timeout: 3s
       retries: 5
       start_period: 5s
-    depends_on:
-      kafka:
-        condition: service_healthy
     restart: unless-stopped
 
   core:
@@ -70,7 +332,7 @@ services:
       PEER_HOST: edge
       PEER_PORT: 5001
       PROM_PORT: 8000
-      KAFKA_BOOTSTRAP_SERVERS: kafka:9092
+      KAFKA_BOOTSTRAP_SERVERS: ${KAFKA_BOOTSTRAP_SERVERS:-}
       SHARED_STATE_DB: /data/shared-state.sqlite3
       FILE_STORE_DB: /files/distributed-files.sqlite3
       MAX_FILE_BYTES: 16777216
@@ -85,9 +347,6 @@ services:
       timeout: 3s
       retries: 5
       start_period: 5s
-    depends_on:
-      kafka:
-        condition: service_healthy
     restart: unless-stopped
 
   transparency-gateway:
@@ -98,6 +357,9 @@ services:
       TRANSPARENCY_NODES: edge=http://edge:5001,core=http://core:5002
       NAMING_DB: /data/naming.sqlite3
       MAX_FILE_BYTES: 16777216
+      HDFS_WEBHDFS_URL: http://hdfs-namenode:9870
+      HDFS_ROOT: /telecom-files
+      HDFS_USER: hadoop
       PORT: 5100
     volumes:
       - naming-data:/data
@@ -111,6 +373,7 @@ services:
     restart: unless-stopped
 
   fault-tolerance:
+    profiles: ["milestone7"]
     build:
       context: .
       dockerfile: host_pc/Dockerfile.runner
@@ -134,12 +397,35 @@ services:
       dockerfile: host_pc/Dockerfile.runner
     environment:
       CHAOS_NODES: edge=http://edge:5001,core=http://core:5002
+      NODE1_IP: edge
+      NODE2_IP: core
+      CONSENSUS_EDGE_URL: http://consensus-edge:5003/api/sync
+      CONSENSUS_CORE_URL: http://consensus-core:5004/api/sync
+      CONCURRENCY_EDGE_URL: http://concurrency-edge:7001
+      CONCURRENCY_CORE_URL: http://concurrency-core:7001
+      TRANSACTION_PARTICIPANTS: http://transaction-edge-2pc:6001,http://transaction-core-2pc:6002
+      TRANSACTION_PARTICIPANTS_2PC: http://transaction-edge-2pc:6001,http://transaction-core-2pc:6002
+      TRANSACTION_PARTICIPANTS_3PC: http://transaction-edge-3pc:6003,http://transaction-core-3pc:6004
+      GATEWAY_URL: http://transparency-gateway:5100
+      RPC_ENDPOINT: http://transparency-gateway:5100/rpc/call
+      STORAGE_GATEWAY: http://transparency-gateway:5100
+      HDFS_WEBHDFS_URL: http://hdfs-namenode:9870
+      HDFS_USER: hadoop
+      TRANSPARENCY_WORKERS: edge=http://edge:5001,core=http://core:5002
+      DIRECT_WORKER_URL: http://edge:5001
+      CAPSTONE_GATEWAY: http://transparency-gateway:5100
+      CAPSTONE_EDGE: http://edge:5001
+      CAPSTONE_CORE: http://core:5002
+      COORDINATOR_LOG: /data/transactions/coordinator.sqlite3
+      TOPOLOGY_OUTPUT: /workspace/results/milestone4/topology_simulation.png
     command: ["python", "-c", "import time; time.sleep(10**9)"]
     volumes:
       - ./host_pc/results:/workspace/host_pc/results
       - ./results:/workspace/results
+      - transaction-coordinator-data:/data/transactions
 
   prometheus:
+    profiles: ["monitoring"]
     image: prom/prometheus:v2.55.1
     ports:
       - "9090:9090"
@@ -157,6 +443,7 @@ services:
     restart: unless-stopped
 
   grafana:
+    profiles: ["monitoring"]
     image: grafana/grafana:11.4.0
     ports:
       - "3000:3000"
@@ -174,10 +461,15 @@ services:
 
 volumes:
   kafka-data:
+  hdfs-namenode-data-v350:
+  hdfs-datanode-edge-data-v350:
+  hdfs-datanode-core-data-v350:
   naming-data:
   edge-state:
   core-state:
   edge-files:
   core-files:
+  transaction-data:
+  transaction-coordinator-data:
   prometheus-data:
   grafana-data:

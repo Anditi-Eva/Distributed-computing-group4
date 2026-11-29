@@ -1,10 +1,11 @@
+import os
 import requests
 import time
 import statistics
 
 # IPs of your VMs
-EDGE_URL = "http://192.168.56.104:5001/api/sync"
-CORE_URL = "http://192.168.56.107:5002/api/sync"
+EDGE_URL = os.environ.get("CONSENSUS_EDGE_URL", "http://192.168.56.104:5001/api/sync")
+CORE_URL = os.environ.get("CONSENSUS_CORE_URL", "http://192.168.56.107:5002/api/sync")
 
 class ConsensusLeader:
     def __init__(self):

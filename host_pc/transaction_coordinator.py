@@ -13,6 +13,12 @@ import requests
 PARTICIPANTS = [x.rstrip("/") for x in os.getenv(
     "TRANSACTION_PARTICIPANTS", "http://192.168.56.104:6001,http://192.168.56.107:6002"
 ).split(",") if x.strip()]
+PARTICIPANTS_2PC = [x.rstrip("/") for x in os.getenv(
+    "TRANSACTION_PARTICIPANTS_2PC", ",".join(PARTICIPANTS)
+).split(",") if x.strip()]
+PARTICIPANTS_3PC = [x.rstrip("/") for x in os.getenv(
+    "TRANSACTION_PARTICIPANTS_3PC", ",".join(PARTICIPANTS)
+).split(",") if x.strip()]
 LOG_PATH = os.getenv("COORDINATOR_LOG", os.path.join(os.path.dirname(__file__), "transactions.sqlite3"))
 DECISION_PORT = int(os.getenv("COORDINATOR_DECISION_PORT", "6100"))
 TIMEOUT = float(os.getenv("TRANSACTION_TIMEOUT", "3"))
@@ -80,7 +86,8 @@ def execute(protocol, slice_data, participants=None):
     protocol = protocol.lower()
     if protocol not in ("2pc", "3pc"):
         raise ValueError("protocol must be '2pc' or '3pc'")
-    participants = list(participants or PARTICIPANTS)
+    protocol_participants = PARTICIPANTS_2PC if protocol == "2pc" else PARTICIPANTS_3PC
+    participants = list(participants or protocol_participants)
     if not participants:
         raise ValueError("At least one participant is required")
     if not slice_data.get("slice_id") or not slice_data.get("slice_type"):
@@ -165,7 +172,7 @@ def recover(participants=None):
 def run_experiment(protocol, count=20, failure_after_prepare=False):
     rows = []
     for index in range(count):
-        participants = list(PARTICIPANTS)
+        participants = list(PARTICIPANTS_2PC if protocol == "2pc" else PARTICIPANTS_3PC)
         if failure_after_prepare and index == count // 2 and len(participants) > 1:
             # unreachable participant triggers prepare failure, exercising abort and cleanup
             participants[-1] = "http://127.0.0.1:1"

@@ -9,10 +9,14 @@ import time
 import uuid
 
 import requests
+from webhdfs_store import WebHdfsStore
 
 
 GATEWAY = os.getenv("STORAGE_GATEWAY", "http://127.0.0.1:5100")
 OUT = os.getenv("MILESTONE12_RESULTS_DIR", os.path.join(os.path.dirname(__file__), "..", "results", "milestone12"))
+HDFS_URL = os.getenv("HDFS_WEBHDFS_URL", "http://127.0.0.1:9870")
+HDFS_ROOT = os.getenv("HDFS_ROOT", "/telecom-files")
+HDFS_USER = os.getenv("HDFS_USER", "hadoop")
 
 
 def percentile(values, q):
@@ -30,7 +34,13 @@ def main():
     os.makedirs(OUT, exist_ok=True)
     run = uuid.uuid4().hex[:10]
     session = requests.Session()
-    rows, upload_latencies, read_latencies = [], [], []
+    rows, upload_latencies, read_latencies, hdfs_read_latencies = [], [], [], []
+    hdfs_store = WebHdfsStore(HDFS_URL, root=HDFS_ROOT, user=HDFS_USER)
+    storage_status = session.get(f"{GATEWAY}/api/storage/status", timeout=15).json()
+    hdfs_status = storage_status.get("hdfs") or {}
+    if not hdfs_status.get("available"):
+        raise RuntimeError(f"HDFS is required for this Milestone 12 benchmark: {hdfs_status}")
+    hdfs_verified = 0
     successful_bytes = 0
     started_all = time.perf_counter()
 
@@ -45,6 +55,8 @@ def main():
         if uploaded.status_code != 201:
             raise RuntimeError(f"upload failed for {path}: {uploaded.status_code} {uploaded.text}")
         metadata = uploaded.json()
+        if not metadata.get("hdfs_path"):
+            raise RuntimeError(f"gateway did not report the HDFS object path for {path}")
         upload_latencies.append(upload_ms)
         started = time.perf_counter()
         downloaded = session.get(f"{GATEWAY}/api/files/{path}", timeout=20)
@@ -52,6 +64,14 @@ def main():
         valid = downloaded.status_code == 200 and downloaded.content == content
         if not valid:
             raise RuntimeError(f"read/checksum validation failed for {path}")
+        hdfs_started = time.perf_counter()
+        hdfs_content = hdfs_store.read_version(path, metadata["version"])
+        hdfs_read_ms = (time.perf_counter() - hdfs_started) * 1000
+        hdfs_valid = hdfs_content == content
+        if not hdfs_valid:
+            raise RuntimeError(f"direct HDFS object validation failed for {path}")
+        hdfs_verified += 1
+        hdfs_read_latencies.append(hdfs_read_ms)
         read_latencies.append(read_ms)
         successful_bytes += len(content)
         rows.append({"path": path, "size_bytes": len(content), "version": metadata["version"],
@@ -60,6 +80,10 @@ def main():
                      "upload_message_bytes": int(uploaded.headers.get("X-Storage-Message-Bytes", 0)),
                      "read_messages": int(downloaded.headers.get("X-Storage-Message-Count", 0)),
                      "read_message_bytes": int(downloaded.headers.get("X-Storage-Message-Bytes", 0)),
+                     "hdfs_direct_read_ms": hdfs_read_ms,
+                     "hdfs_direct_read_messages": 4,
+                     "hdfs_direct_read_payload_bytes": len(hdfs_content),
+                     "hdfs_path": metadata["hdfs_path"], "hdfs_checksum_ok": hdfs_valid,
                      "checksum_ok": valid})
 
     # Confirm hierarchical resource names resolve to the gateway's logical file URL.
@@ -94,7 +118,7 @@ def main():
     message_bytes = [row["upload_message_bytes"] for row in rows]
     summary = {
         "run_id": run,
-        "storage_nodes": session.get(f"{GATEWAY}/api/storage/status", timeout=10).json(),
+        "storage_nodes": storage_status,
         "files_uploaded_and_verified": args.files,
         "file_size_bytes": args.file_bytes,
         "total_verified_payload_bytes": successful_bytes,
@@ -102,16 +126,20 @@ def main():
         "upload_latency_p95_ms": percentile(upload_latencies, .95),
         "download_latency_mean_ms": statistics.mean(read_latencies),
         "download_latency_p95_ms": percentile(read_latencies, .95),
+        "hdfs_direct_read_latency_mean_ms": statistics.mean(hdfs_read_latencies),
+        "hdfs_direct_read_latency_p95_ms": percentile(hdfs_read_latencies, .95),
+        "hdfs_direct_read_payload_bytes_per_s": successful_bytes / (sum(hdfs_read_latencies) / 1000),
         "end_to_end_throughput_files_per_s": args.files / elapsed,
         "average_upload_messages": statistics.mean(message_counts),
         "average_upload_message_bytes": statistics.mean(message_bytes),
         "checksum_integrity_successes": sum(row["checksum_ok"] for row in rows),
+        "hdfs_objects_verified": hdfs_verified,
         "name_resolution_ok": True,
         "listing_count": len(listed_paths),
         "cas_race_successes": cas_successes,
         "cas_race_conflicts": cas_conflicts,
-        "consistency": "versioned, gateway-serialized two-phase replication to currently reachable workers",
-        "limits": "Single gateway and local Docker worker volumes; not a multi-site HDFS/NFS/cloud-provider benchmark.",
+        "consistency": "versioned HDFS object data plus gateway-serialized worker metadata transactions",
+        "limits": "Two HDFS DataNodes and workers on one Docker host; not a multi-site HDFS benchmark.",
     }
     with open(os.path.join(OUT, "storage_measurements.csv"), "w", newline="", encoding="utf-8") as output:
         writer = csv.DictWriter(output, fieldnames=list(rows[0]))

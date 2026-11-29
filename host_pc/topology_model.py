@@ -1,3 +1,5 @@
+import os
+
 import networkx as nx
 import matplotlib.pyplot as plt
 
@@ -28,5 +30,7 @@ pos = nx.spring_layout(G, seed=42)
 nx.draw(G, pos, with_labels=True, node_color='lightgreen', node_size=2500, font_weight='bold')
 nx.draw_networkx_edge_labels(G, pos, edge_labels=nx.get_edge_attributes(G, 'weight'))
 plt.title("NetworkX Simulation: Telecom Topology for Coordination")
-plt.savefig("topology_simulation.png")
-print("Saved topology_simulation.png for your report.")
+output_path = os.getenv("TOPOLOGY_OUTPUT", "topology_simulation.png")
+os.makedirs(os.path.dirname(os.path.abspath(output_path)), exist_ok=True)
+plt.savefig(output_path)
+print(f"Saved {output_path} for your report.")

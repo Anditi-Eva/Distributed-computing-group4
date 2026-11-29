@@ -1,5 +1,6 @@
 """Durable PostgreSQL participant for the Milestone 5 2PC/3PC demos."""
 import os
+import re
 import sys
 
 import psycopg2
@@ -14,6 +15,12 @@ DB_CONFIG = {
     "host": os.getenv("DB_HOST", "localhost"),
     "port": os.getenv("DB_PORT", "5432"),
 }
+DB_SCHEMA = os.getenv("DB_SCHEMA", "").strip()
+if DB_SCHEMA:
+    if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", DB_SCHEMA):
+        raise ValueError("DB_SCHEMA must be a simple PostgreSQL schema name")
+    # Keep each Docker participant's durable tables separate inside the shared DB.
+    DB_CONFIG["options"] = f"-c search_path={DB_SCHEMA}"
 PROTOCOL = os.getenv("TRANSACTION_PROTOCOL", "2pc").lower()
 
 

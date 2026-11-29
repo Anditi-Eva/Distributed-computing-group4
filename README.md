@@ -1,5 +1,71 @@
 # Distributed Computing Group 4
 
+## Docker-only deployment for Milestones 1–12
+
+The runnable milestone services are available as Docker Compose services; VirtualBox worker machines are not required. Edge and core are separate worker containers. The gateway represents the cloud control plane, and HDFS, Kafka, PostgreSQL, and the experiment runner are separate services. Compose DNS names replace the old VM IP addresses. Start only the milestone services you need so Docker does not run the whole capstone stack during every exercise.
+
+| Milestone | Docker services / runner |
+|---|---|
+| 1–3 | `edge`, `core`; run `host_client.py` or `model_live_experiment.py` in `milestone-runner` |
+| 4 | `consensus-edge`, `consensus-core` (profile `milestone4`); run `leader_evaluation.py` and `topology_model.py` |
+| 5 | PostgreSQL plus four isolated 2PC/3PC participant services (profile `milestone5`); run `transaction_experiments.py` |
+| 6 | `concurrency-edge`, `concurrency-core` (profile `milestone6`); run `trigger_concurrency.py` |
+| 7 | `fault-tolerance` (profile `milestone7`) and edge/core; run `ft_experiments.py` for the controlled experiment suite |
+| 8 | Run `model_simulation.py` without starting the worker stack, or `model_live_experiment.py` against edge/core |
+| 9–10 | `transparency-gateway`, edge/core; run the transparency and naming experiment scripts |
+| 11 | Gateway RPC and shared state; run `rpc_experiments.py` |
+| 12 | Gateway, edge/core, Kafka, and the HDFS NameNode/DataNodes; run `storage_experiments.py` or `capstone_experiments.py` |
+
+The experiment runner is a short-lived container and writes its reports into the repository's `results/` folders. For example, start the base worker pair and run a Milestone 1 workload:
+
+```powershell
+docker compose up -d --build edge core
+docker compose --profile experiments run --rm milestone-runner python host_client.py
+```
+
+For milestone-specific services, start the profile and then run its experiment. These examples use Compose service names, so there are no VirtualBox IP settings:
+
+```powershell
+# Milestone 4
+docker compose --profile milestone4 up -d consensus-edge consensus-core
+docker compose --profile milestone4 --profile experiments run --rm milestone-runner python leader_evaluation.py
+docker compose --profile experiments run --rm milestone-runner python topology_model.py
+
+# Milestone 5 (starts one PostgreSQL container and four isolated participants)
+docker compose --profile milestone5 up -d transaction-edge-2pc transaction-core-2pc transaction-edge-3pc transaction-core-3pc
+docker compose --profile milestone5 --profile experiments run --rm milestone-runner python transaction_experiments.py --protocol both --count 5
+
+# Milestone 6
+docker compose --profile milestone6 up -d concurrency-edge concurrency-core
+docker compose --profile milestone6 --profile experiments run --rm milestone-runner python trigger_concurrency.py --scenario deadlock --tasks 2
+
+# Milestone 7
+docker compose --profile milestone7 up -d fault-tolerance
+docker compose --profile experiments run --rm milestone-runner python ft_experiments.py --only smoke
+
+# Milestone 8 model simulation (no worker containers required)
+docker compose --profile experiments run --rm milestone-runner python model_simulation.py
+
+# Milestones 9–12: start the required workers, gateway, and HDFS dependencies
+docker compose up -d --build transparency-gateway
+docker compose --profile experiments run --rm milestone-runner python rpc_experiments.py
+```
+
+For Milestone 12, HDFS and Kafka are opt-in so the earlier milestones do not start their larger services. In PowerShell, enable them when needed, wait for their health checks, then recreate the workers so they connect to Kafka:
+
+```powershell
+$env:KAFKA_BOOTSTRAP_SERVERS = "kafka:9092"
+docker compose --profile milestone12 up -d kafka hdfs-namenode hdfs-datanode-edge hdfs-datanode-core
+docker compose --profile milestone12 ps
+# After Kafka, the NameNode, and both DataNodes are healthy:
+docker compose up -d --build --force-recreate edge core transparency-gateway
+docker compose --profile experiments run --rm milestone-runner python storage_experiments.py
+```
+
+Change the experiment filename to `transparency_experiments.py`, `naming_experiments.py`, `rpc_experiments.py`, or `capstone_experiments.py` for the corresponding milestone. Start only the required service profile; images still occupy disk after stopping, but this avoids keeping every milestone's containers running. `docker compose down` removes containers while keeping named data volumes. `docker compose down -v` deletes persistent service data, including HDFS and PostgreSQL data.
+
+The Milestone 4 Mininet/Open vSwitch script is an optional Linux networking lab. Docker Desktop on Windows does not provide a full Mininet/Open vSwitch host kernel inside a regular application container; the required consensus and topology/model work runs in Compose, while that specific Mininet experiment needs a Linux environment with the needed network capabilities.
+
 ## Distributed Network Slicing Platform
 Network slicing is a way of carving one physical network into several independent virtual networks (“slices”), each tuned for a specific kind of traffic or customer. A network slicing platform is the software system that creates, configures, runs, and monitors those slices.
 
@@ -573,10 +639,10 @@ The simulator's resource units are logical capacities, not measurements of actua
 
 The repository includes a Prometheus and Grafana Compose stack. Prometheus scrapes the Compose edge/core worker exporters on port 8000, the fault-tolerance service on port 9100, and the transparency gateway on port 5100. The gateway exposes Prometheus metrics at `GET /metrics`; edit `worker_vms/prometheus.yml` if Compose service names or ports change.
 
-Start the dashboard stack from the repository root:
+Start monitoring and the Milestone 7 monitor only when you need them:
 
 ```powershell
-docker compose up -d
+docker compose --profile monitoring --profile milestone7 up -d prometheus grafana fault-tolerance
 ```
 
 Open Grafana at `http://localhost:3000` and sign in with `admin` / `admin` on first run, then set a new password. The **Distributed Computing → Distributed Computing — Node & Concurrency Metrics** dashboard and Prometheus datasource are provisioned automatically. Prometheus is also available at `http://localhost:9090`. To stop the stack, run `docker compose down`; persistent Prometheus/Grafana data remains in named Docker volumes. `docker compose down -v` removes those volumes and their stored data.
@@ -628,11 +694,11 @@ Communication: partition - node-to-node link cut for 8 s, master still reaches b
 
 ### How to run
 
-The regular Compose stack now includes the Milestone 7 monitor. Workers expose `/health` and `/chaos/*`; Docker's `unless-stopped` restart policy restarts a worker process/container after a crash. Prometheus scrapes the monitor at `fault-tolerance:9100`. The `milestone-runner` experiment profile has Docker DNS defaults for `edge` and `core`, so the fault CLI targets the Compose workers without VM IPs.
+The Milestone 7 monitor is an opt-in Compose service. Workers expose `/health` and `/chaos/*`; Docker's `unless-stopped` restart policy restarts a worker container after a crash. When monitoring is enabled, Prometheus scrapes the monitor at `fault-tolerance:9100`. The `milestone-runner` profile has Docker DNS defaults for `edge` and `core`, so fault commands do not need VM IPs.
 
 ```sh
-docker compose up --build -d
-docker compose logs -f fault-tolerance
+docker compose --profile milestone7 up --build -d fault-tolerance
+docker compose --profile milestone7 logs -f fault-tolerance
 # Check active faults on both Compose workers
 docker compose --profile experiments run --rm milestone-runner \
   python chaos_cli.py status
@@ -783,9 +849,9 @@ The registry and gateway are single instances, so this milestone demonstrates di
 
 ## Development update: Kafka and container deployment
 
-The earlier milestones documented in this README describe the implemented VM-based distributed system: a host client communicates with two Ubuntu worker VMs over HTTP, and the workers provide scheduling, peer migration, coordination, fault handling, persistence, and monitoring. That VM implementation remains part of the project and its setup and experiment instructions below are retained as the historical, reproducible deployment.
+The earlier milestones document the original VM-based implementation as a historical deployment. Its components can now also be run as Compose services, so VirtualBox and VM IP setup are not required for the Docker deployment.
 
-The latest development adds a Docker Compose deployment for the edge/core worker cluster and its monitoring stack. The stack now defines six services: Kafka, edge, core, the logical transparency gateway, Prometheus, and Grafana. This provides a container-based way to run the worker services without manually configuring VM IP addresses; it complements the earlier VM deployment and does not replace its implementation or milestone results.
+Docker Compose profiles keep optional components off until needed. The default deployment starts edge, core, and the gateway; milestones 4–7, PostgreSQL transactions, HDFS/Kafka, monitoring, and experiment runners have separate profiles.
 
 ### Start the container deployment
 
@@ -806,14 +872,17 @@ curl -X POST http://localhost:5001/api/submit \
 
 ### Kafka event stream
 
-Workers publish accepted and completed process lifecycle events as JSON to Kafka topic `distributed.process-events`. Read events with:
+When Milestone 12 Kafka is enabled and `KAFKA_BOOTSTRAP_SERVERS` is set, workers publish accepted and completed process lifecycle events as JSON to topic `distributed.process-events`. Start Kafka and recreate the workers with:
 
-```sh
-docker compose exec kafka /opt/kafka/bin/kafka-console-consumer.sh \
+```powershell
+$env:KAFKA_BOOTSTRAP_SERVERS = "kafka:9092"
+docker compose --profile milestone12 up -d kafka
+docker compose up -d --force-recreate edge core
+docker compose --profile milestone12 exec kafka /opt/kafka/bin/kafka-console-consumer.sh \
   --bootstrap-server kafka:9092 --topic distributed.process-events --from-beginning
 ```
 
-Kafka is configured with `KAFKA_BOOTSTRAP_SERVERS` and `KAFKA_TOPIC`. If Kafka is unavailable, worker HTTP service continues and publishing failures are logged. Prometheus is available at `http://localhost:9090` and Grafana at `http://localhost:3000` (initial login `admin` / `admin`). Stop the container deployment with `docker compose down`; `docker compose down -v` also removes the persisted Kafka and monitoring data.
+Kafka is configured with `KAFKA_BOOTSTRAP_SERVERS` and `KAFKA_TOPIC`. If Kafka is not started, worker HTTP service continues with event publishing disabled. Prometheus is available at `http://localhost:9090` and Grafana at `http://localhost:3000` when the `monitoring` profile is enabled (initial login `admin` / `admin`). Stop containers with `docker compose down`; `docker compose down -v` also removes persistent Kafka, HDFS, PostgreSQL, and monitoring data.
 
 ## Milestone 9 – Transparency and Reliability
 
@@ -856,7 +925,7 @@ python transparency_experiments.py --requests 30
 
 The script saves paired request timings in `results/milestone9/transparency_requests.csv` and aggregates success counts, p50/p95 latency, gateway overhead, replication counts, a forced edge-overflow migration check, and logical-ID lookup in `results/milestone9/summary.json`. These measurements include local Docker networking and are specific to the host and workload.
 
-To run a controlled failover trial, use the explicit option below. It submits a long-running logical resource, stops its active Compose worker, queries the same logical resource ID to trigger replica promotion, records recovery latency, and restarts the worker in a `finally` block:
+To run a controlled failover trial, use the explicit option below. It submits a long-running logical resource, injects a temporary service fault into its active worker through the worker's `/chaos` API, queries the same logical resource ID to trigger replica promotion, records recovery latency, and clears the fault in a `finally` block. This runs from the experiment container without needing access to the Docker daemon:
 
 ```sh
 python transparency_experiments.py --requests 10 --inject-failure
@@ -920,7 +989,7 @@ The benchmark measures concurrent RPC ping latency, throughput, standard deviati
 
 ## Milestone 12 – Distributed File System and Telecom Capstone
 
-Milestone 12 integrates the network-slicing platform as a containerized edge-to-core system with a cloud-side orchestration gateway and replicated distributed file storage. It builds on the earlier process scheduler, worker-to-worker distribution, Kafka lifecycle events, naming service, failure/replication mechanisms, transaction coordinators, REST/JSON-RPC, and versioned shared state. The original VM milestones remain documented as implemented; the current deployment runs the worker nodes as Docker containers.
+Milestone 12 integrates the network-slicing platform as a containerized edge-to-core system with a cloud-side orchestration gateway and replicated distributed file storage. It builds on the earlier process scheduler, worker-to-worker distribution, Kafka lifecycle events, naming service, failure/replication mechanisms, transaction coordinators, REST/JSON-RPC, and versioned shared state. Every runnable milestone has a Compose deployment path; VirtualBox is retained only in historical instructions.
 
 ```mermaid
 flowchart LR
@@ -931,17 +1000,38 @@ flowchart LR
   G --> C
   E <--> K[Kafka lifecycle events]
   C <--> K
-  G -->|versioned prepare / commit| S[(Replicated file storage)]
-  E --> SE[(Edge persistent file volume)]
-  C --> SC[(Core persistent file volume)]
-  S --- SE
-  S --- SC
+  G -->|versioned WebHDFS objects| N[HDFS NameNode]
+  N --> DE[Edge DataNode]
+  N --> DC[Core DataNode]
+  DE --> VE[(Edge HDFS volume)]
+  DC --> VC[(Core HDFS volume)]
+  G -->|prepare / commit metadata| E
+  G -->|prepare / commit metadata| C
   G --> M[Prometheus / Grafana]
 ```
 
-The gateway exposes a logical file namespace; clients do not choose the worker that stores a file. The worker containers persist content and metadata in separate Docker volumes (`edge-files` and `core-files`). The gateway prepares and commits each write on every currently reachable storage worker, records a version and SHA-256 checksum, and exposes only the logical path. Reads compare replica versions, validate content checksums, reject conflicting copies at the same version, and repair older copies. Deletes create versioned tombstones. An `If-Match` header provides compare-and-set for concurrent writers. Hierarchical file names are registered in the Milestone 10 naming service. Each first-time worker replica commit emits a `file.replica_committed` Kafka event containing the transaction ID, version, checksum, node, and logical path; Prometheus exposes per-worker committed-replica and byte counters.
+The gateway exposes a logical file namespace; clients do not choose a storage node. **HDFS is the authoritative file-content store** when the Milestone 12 profile is running. Apache Hadoop 3.5.0 runs a NameNode and two DataNodes, with persistent named volumes and a target HDFS replication factor of two. The gateway uploads each immutable file version over WebHDFS; reads fetch bytes from HDFS and verify them against the SHA-256/version metadata. Worker SQLite stores keep the transaction metadata and replica checks used by the gateway for version conflict detection, tombstones, and repair. A missing HDFS object for a pre-existing SQLite record is copied to HDFS on first read, then subsequent reads use HDFS. Logical delete creates a versioned tombstone; old immutable HDFS versions remain for audit/recovery. `If-Match` provides compare-and-set. Hierarchical names are registered in the Milestone 10 naming service. Kafka event publishing is enabled when the Milestone 12 Kafka profile is started and `KAFKA_BOOTSTRAP_SERVERS` is set.
 
-This is a small-cluster distributed file/object abstraction, not a POSIX-mounted NFS filesystem or a Hadoop HDFS deployment. Each replica is a local SQLite-backed BLOB on a persistent Docker volume, suitable for the available compute budget and telecom slice descriptors, configuration snapshots, policy files, and experiment artifacts. A single gateway coordinates writes; the architecture does not claim multi-gateway consensus or survive loss of all storage workers.
+This is a small HDFS-backed telecom file service, not a POSIX-mounted NFS filesystem. The NameNode, both DataNodes, workers, and gateway are containers on the same Docker host. HDFS block replication gives two DataNode copies but does not provide independent-site durability in this topology. One gateway coordinates metadata transactions; the design does not claim multi-gateway consensus or survive loss of the NameNode.
+
+### Start and inspect HDFS
+
+Start the optional HDFS and Kafka services with:
+
+```powershell
+$env:KAFKA_BOOTSTRAP_SERVERS = "kafka:9092"
+docker compose --profile milestone12 up -d kafka hdfs-namenode hdfs-datanode-edge hdfs-datanode-core
+docker compose --profile milestone12 ps
+```
+
+After Kafka, the NameNode, and both DataNodes report healthy, recreate edge/core so they connect to Kafka, and check HDFS:
+
+```powershell
+docker compose up -d --build --force-recreate edge core transparency-gateway
+docker compose --profile milestone12 exec --user hadoop hdfs-namenode /opt/hadoop/bin/hdfs dfsadmin -report
+```
+
+The NameNode web UI is available at `http://localhost:9870`. HDFS is not started by the lighter default deployment. The official Apache Hadoop 3.5.0 image is used. Do not use `docker compose down -v` unless you intend to erase the HDFS NameNode and DataNode volumes.
 
 ### Distributed file API
 
@@ -957,7 +1047,7 @@ curl "http://localhost:5100/api/files?prefix=tenants/tenant-42"
 curl http://localhost:5100/api/storage/status
 ```
 
-Successful upload returns the path, committed version, checksum, replica count, transaction ID, and consistency mode. Download responses include `ETag`, `X-Resource-Version`, `X-Content-SHA256`, `X-Storage-Replicas`, and `X-Read-Repairs`. Use the returned ETag to make a conditional update (`If-Match: "1"`); a stale version returns HTTP 409. `DELETE /api/files/<path>` writes a tombstone. Compose configuration provisions persistent storage volumes for both workers and retains the previously implemented shared-state volumes separately.
+Successful upload returns the path, committed version, checksum, HDFS object path, worker metadata replica count, transaction ID, and consistency mode. Download responses include `ETag`, `X-Resource-Version`, `X-Content-SHA256`, `X-Storage-Replicas`, and `X-Read-Repairs`. Use the returned ETag to make a conditional update (`If-Match: "1"`); a stale version returns HTTP 409. `DELETE /api/files/<path>` writes a tombstone. `GET /api/storage/status` reports HDFS availability and the target replication factor.
 
 Slice processes can attach a stored policy/configuration by passing `config_path` when creating a managed process at `POST /api/processes`. The gateway verifies that the named file exists, resolves its current version and checksum, and includes that immutable reference in the worker process and creation response. This links stored telecom slice artifacts to process scheduling without sending the entire file through each worker queue.
 
@@ -979,9 +1069,9 @@ python capstone_experiments.py --users 1,5 --operations-per-user 5 --failure-tri
 
 The script writes per-operation measurements, per-load summaries, a run manifest, logical worker capacity snapshots, and (when Docker CLI access is available) Docker CPU and memory observations under `results/capstone/`. Delay/omission use the worker fault-control API. `--failure-trial` measures service-fault restoration time. These are live app-level trials; the fixed topology remains two workers and one gateway. Reported payload goodput is application bytes per second, not physical link utilization, and delay injection does not shape link bandwidth. Compare multiple runs and retain the manifest with any reported results.
 
-The experiment measures upload/download latency and throughput, internal message counts and application-payload bytes, checksum integrity, listing, hierarchical name resolution, and a competing conditional-write race. It writes per-file measurements and a summary under `results/milestone12/`. For the rest of the capstone, use `transparency_experiments.py` for worker failover, `transaction_experiments.py` for 2PC/3PC, `naming_experiments.py` for resolution/scaling, and `rpc_experiments.py` for RPC/shared-state evaluation. Results from each milestone are kept under their respective `results/milestoneN/` directories rather than replaced by the capstone run.
+The experiment measures gateway upload/download latency, direct WebHDFS read latency and payload goodput, verifies every object through both paths, records gateway application-message estimates, and checks checksums, listing, hierarchical naming, and a conditional-write race. The direct HDFS verification request is recorded separately from the gateway download measurements. It requires a live HDFS deployment and writes per-file measurements and a summary under `results/milestone12/`. For the rest of the capstone, use `transparency_experiments.py` for worker failover, `transaction_experiments.py` for 2PC/3PC, `naming_experiments.py` for resolution/scaling, and `rpc_experiments.py` for RPC/shared-state evaluation.
 
-The file benchmark uses the current two worker containers on one Docker host. Synchronous replication is to the workers reachable during each write; after a worker returns, a read detects a stale version and repairs it. If one worker is unavailable, writes continue on the reachable set and `GET /api/storage/status` reports degraded replication. This provides failure tolerance but not quorum consensus, independent-site durability, encryption, tenant authentication, or a cloud-provider SLA. Production deployment would add identity and access controls and use an independently replicated storage backend such as HDFS or cloud object storage where its operational cost is justified.
+The worker metadata transaction still commits synchronously to the reachable workers, while HDFS stores file bytes with a replication target of two. A one-worker metadata outage may still permit service through the remaining worker while HDFS stays available. A NameNode outage stops new file reads/writes through the gateway. The local cluster does not demonstrate independent-site durability, Kerberos security, tenant authentication, or a cloud-provider SLA.
 
 The final measured run, worker-loss/read-repair trial, Kafka event check, and Prometheus counter check are documented in [`results/milestone12/RESULTS.md`](results/milestone12/RESULTS.md).
 

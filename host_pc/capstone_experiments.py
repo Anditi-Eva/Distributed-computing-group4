@@ -73,8 +73,9 @@ def operation(stage, user, kind, run_id, index, payload_bytes):
             status = getattr(result, "status_code", 200)
             good = (status in (200, 201))
             if method_name == "file_put":
-                good = good and result.status_code == 201
-            output.append(record(stage, user, method_name, started, good, status, size))
+                good = good and result.status_code == 201 and bool(result.json().get("hdfs_path"))
+            detail = result.json().get("hdfs_path", "") if method_name == "file_put" and good else ""
+            output.append(record(stage, user, method_name, started, good, status, size, detail))
             if not good:
                 continue
         except Exception as exc:
@@ -176,9 +177,15 @@ def main():
     if not 0 <= args.omission_probability <= 1 or args.delay_ms < 0:
         ap.error("fault probability must be in [0,1] and delay-ms cannot be negative")
     os.makedirs(args.out, exist_ok=True)
+    storage_status_response = requests.get(f"{GATEWAY}/api/storage/status", timeout=15)
+    storage_status_response.raise_for_status()
+    storage_status = storage_status_response.json()
+    if not (storage_status.get("hdfs") or {}).get("available"):
+        ap.error("HDFS must be available; start the HDFS NameNode and both DataNodes with Docker Compose")
     run_id = uuid.uuid4().hex[:10]
     manifest = {"run_id": run_id, "started_at": time.time(), "execution": "live Compose APIs",
                 "topology": {"gateway": GATEWAY, "workers": NODES, "worker_count": len(NODES)},
+                "hdfs": storage_status.get("hdfs"),
                 "factors": {"concurrent_users": concurrency_levels,
                             "operations_per_user": args.operations_per_user,
                             "file_bytes": args.file_bytes, "fault": args.fault,

@@ -1,6 +1,7 @@
 """Run distributed contention/deadlock experiments against edge and core VMs."""
 import argparse
 import json
+import os
 import threading
 import time
 import uuid
@@ -8,8 +9,8 @@ import uuid
 import requests
 
 DEFAULT_NODES = {
-    "Mode1-edge": "http://192.168.56.104:7001",
-    "node2-core": "http://192.168.56.107:7001",
+    "Mode1-edge": os.environ.get("CONCURRENCY_EDGE_URL", "http://192.168.56.104:7001"),
+    "node2-core": os.environ.get("CONCURRENCY_CORE_URL", "http://192.168.56.107:7001"),
 }
 TERMINAL = {"COMPLETED", "ABORTED", "TIMED_OUT", "FAILED"}
 
