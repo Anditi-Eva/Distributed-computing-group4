@@ -1,0 +1,4 @@
+﻿XML-RPC (direct)       mean  17.43 ms  p95  36.23  jitter  8.80  throughput   57.4/s  bytes/call 306
+REST/JSON (direct)     mean  20.78 ms  p95  32.27  jitter 13.61  throughput   48.1/s  bytes/call 54
+XML-RPC via logical name mean   9.97 ms  p95  14.75  jitter  1.54  throughput  100.3/s  bytes/call 307
+The last row minus the first is the cost of transparency (one extra naming lookup per call).

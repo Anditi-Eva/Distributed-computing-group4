@@ -1,0 +1,7 @@
+﻿system    users  write s  read s  p95 read s  MB/s   storage overhead
+baseline      1     0.17    0.54        0.84    5.6        1.0x
+baseline      5     0.30    0.86        1.25   16.3        1.0x
+baseline     10     0.61    1.25        1.80   19.8        1.0x
+proposed      1     0.20    0.34        0.37    7.4        2.0x
+proposed      5     0.63    0.94        1.21   11.7        2.0x
+proposed     10     1.25    1.32        1.89   14.2        2.0x
