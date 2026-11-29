@@ -41,12 +41,17 @@ def main():
     parser.add_argument("--concurrency", type=int, default=10)
     parser.add_argument("--state-writes", type=int, default=30)
     parser.add_argument("--value-bytes", type=int, default=128)
+    parser.add_argument("--warmup", type=int, default=5)
     args = parser.parse_args()
-    if min(args.ping_requests, args.concurrency, args.state_writes, args.value_bytes) < 1:
-        parser.error("all numeric arguments must be positive")
+    if min(args.ping_requests, args.concurrency, args.state_writes, args.value_bytes) < 1 or args.warmup < 0:
+        parser.error("counts and value-bytes must be positive; warmup cannot be negative")
     os.makedirs(OUT, exist_ok=True)
     run_id = uuid.uuid4().hex[:10]
     measurement_rows, consistency_rows = [], []
+
+    for index in range(args.warmup):
+        rpc_call("rpc.invoke", {"name": "worker/edge", "method": "system.ping",
+                                 "params": {"warmup": index}})
 
     def ping(index):
         response = rpc_call("rpc.invoke", {"name": "worker/edge", "method": "system.ping",
@@ -65,7 +70,7 @@ def main():
     key = f"m11/{run_id}/shared-counter"
     initial = rpc_call("state.put", {"key": key, "value": {"sequence": 0}, "expected_version": 0})
     current_version = initial["result"]["version"]
-    write_latencies, write_messages, write_bytes = [], [], []
+    write_latencies, write_messages, write_bytes, direct_read_latencies = [], [], [], []
     write_started_all = time.perf_counter()
     consistent_reads = 0
     for index in range(1, args.state_writes + 1):
@@ -81,8 +86,11 @@ def main():
 
         replicas = []
         for worker_name in ("worker/edge", "worker/core"):
-            direct = rpc_call("rpc.invoke", {"name": worker_name, "method": "state.get",
-                                              "params": {"key": key}})["result"]
+            direct_response = rpc_call("rpc.invoke", {"name": worker_name, "method": "state.get",
+                                                        "params": {"key": key}})
+            direct = direct_response["result"]
+            if worker_name == "worker/edge":
+                direct_read_latencies.append(direct_response["latency_ms"])
             replicas.append(direct)
         same = all(row["version"] == current_version and row["value"] == value for row in replicas)
         consistent_reads += same
@@ -124,6 +132,8 @@ def main():
                             edge_deleted["version"] == core_deleted["version"] == delete["version"])
 
     ping_latency = [row["latency_ms"] for row in ping_rows]
+    ping_jitter_ms = (statistics.mean(abs(b - a) for a, b in zip(ping_latency, ping_latency[1:]))
+                      if len(ping_latency) > 1 else 0.0)
     summary = {
         "run_id": run_id,
         "rpc_ping": {"requests": args.ping_requests, "concurrency": args.concurrency,
@@ -131,7 +141,11 @@ def main():
                       "throughput_calls_per_s": args.ping_requests / ping_elapsed,
                       "latency_mean_ms": statistics.mean(ping_latency),
                       "latency_p50_ms": percentile(ping_latency, .50),
-                      "latency_p95_ms": percentile(ping_latency, .95)},
+                      "latency_p95_ms": percentile(ping_latency, .95),
+                      "latency_p99_ms": percentile(ping_latency, .99),
+                      "latency_stddev_ms": statistics.pstdev(ping_latency) if len(ping_latency) > 1 else 0.0,
+                      "mean_absolute_consecutive_jitter_ms": ping_jitter_ms,
+                      "warmup_requests_excluded": args.warmup},
         "shared_state": {"writes": args.state_writes, "replica_consistency_checks": consistent_reads,
                          "final_read_consistent": final_consistent,
                          "cas_race_successes": race_successes, "cas_race_conflicts": race_conflicts,
@@ -140,8 +154,9 @@ def main():
                          "write_latency_mean_ms": statistics.mean(write_latencies),
                          "write_latency_p95_ms": percentile(write_latencies, .95),
                          "write_throughput_ops_per_s": args.state_writes / write_elapsed,
-                         "direct_replica_read_ms": edge_response["latency_ms"],
-                         "estimated_synchronization_overhead_ms": statistics.mean(write_latencies) - edge_response["latency_ms"],
+                         "direct_replica_read_mean_ms": statistics.mean(direct_read_latencies),
+                         "direct_replica_read_samples": len(direct_read_latencies),
+                         "estimated_synchronization_overhead_ms": statistics.mean(write_latencies) - statistics.mean(direct_read_latencies),
                          "average_write_message_count": statistics.mean(write_messages),
                          "average_write_message_bytes": statistics.mean(write_bytes),
                          "deleted_tombstone_version": delete["version"],

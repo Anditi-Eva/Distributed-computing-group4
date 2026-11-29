@@ -913,10 +913,10 @@ Updates become visible after all workers reachable at write time acknowledge com
 From `host_pc/`, run:
 
 ```sh
-python rpc_experiments.py --ping-requests 100 --concurrency 10 --state-writes 30 --value-bytes 128
+python rpc_experiments.py --ping-requests 500 --concurrency 20 --state-writes 100 --value-bytes 512 --warmup 10
 ```
 
-The benchmark measures concurrent RPC ping latency and throughput, synchronous state-write latency, replica visibility after each write, a competing compare-and-set race, read and tombstone consistency, synchronization overhead relative to a single-replica read, and gateway-reported message count/bytes. It saves `rpc_measurements.csv`, `consistency_trials.csv`, and `summary.json` under `results/milestone11/`. The measured run and consistency interpretation are in [`results/milestone11/RESULTS.md`](results/milestone11/RESULTS.md). Results are host-specific and do not estimate production capacity.
+The benchmark measures concurrent RPC ping latency, throughput, standard deviation and consecutive-sample jitter; synchronous state-write latency; replica visibility after every write; a competing compare-and-set race; read and tombstone consistency; direct worker-read samples; estimated synchronization overhead; and gateway-reported message count/bytes. Warmups are excluded from results. It saves `rpc_measurements.csv`, `consistency_trials.csv`, and `summary.json` under `results/milestone11/`. The synchronization estimate now uses repeated direct-read samples, but remains a difference of means rather than a network-isolated measurement. Results are host-specific and do not estimate production capacity.
 
 ## Milestone 12 – Distributed File System and Telecom Capstone
 
@@ -969,10 +969,20 @@ Run the replicated file benchmark from `host_pc/`:
 python storage_experiments.py --files 20 --file-bytes 4096
 ```
 
+For a combined live integration and load sweep across RPC, replicated state, replicated files, naming, and process lifecycle, run:
+
+```sh
+python capstone_experiments.py --users 1,5,10 --operations-per-user 10 --file-bytes 4096
+python capstone_experiments.py --users 1,5,10 --operations-per-user 10 --fault delay --delay-ms 100
+python capstone_experiments.py --users 1,5 --operations-per-user 5 --failure-trial
+```
+
+The script writes per-operation measurements, per-load summaries, a run manifest, logical worker capacity snapshots, and (when Docker CLI access is available) Docker CPU and memory observations under `results/capstone/`. Delay/omission use the worker fault-control API. `--failure-trial` measures service-fault restoration time. These are live app-level trials; the fixed topology remains two workers and one gateway. Reported payload goodput is application bytes per second, not physical link utilization, and delay injection does not shape link bandwidth. Compare multiple runs and retain the manifest with any reported results.
+
 The experiment measures upload/download latency and throughput, internal message counts and application-payload bytes, checksum integrity, listing, hierarchical name resolution, and a competing conditional-write race. It writes per-file measurements and a summary under `results/milestone12/`. For the rest of the capstone, use `transparency_experiments.py` for worker failover, `transaction_experiments.py` for 2PC/3PC, `naming_experiments.py` for resolution/scaling, and `rpc_experiments.py` for RPC/shared-state evaluation. Results from each milestone are kept under their respective `results/milestoneN/` directories rather than replaced by the capstone run.
 
 The file benchmark uses the current two worker containers on one Docker host. Synchronous replication is to the workers reachable during each write; after a worker returns, a read detects a stale version and repairs it. If one worker is unavailable, writes continue on the reachable set and `GET /api/storage/status` reports degraded replication. This provides failure tolerance but not quorum consensus, independent-site durability, encryption, tenant authentication, or a cloud-provider SLA. Production deployment would add identity and access controls and use an independently replicated storage backend such as HDFS or cloud object storage where its operational cost is justified.
 
 The final measured run, worker-loss/read-repair trial, Kafka event check, and Prometheus counter check are documented in [`results/milestone12/RESULTS.md`](results/milestone12/RESULTS.md).
 
-The requested final-experiment dimensions have been audited separately in [`results/capstone/EXPERIMENT_READINESS.md`](results/capstone/EXPERIMENT_READINESS.md). It identifies existing component tests and distinguishes them from the still-missing unified live factor matrix; component-level evidence should not be presented as if every capstone dimension has already been swept.
+The experiment scope and remaining physical-deployment limits are tracked in [`results/capstone/EXPERIMENT_READINESS.md`](results/capstone/EXPERIMENT_READINESS.md). The combined run fills the missing cross-layer live workload and captures user concurrency, latency variation, resource observations, and controlled worker faults. It does not turn the two-worker, one-host deployment into a multi-site or bandwidth-shaped testbed.
