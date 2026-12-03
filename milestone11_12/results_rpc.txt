@@ -1,0 +1,6 @@
+﻿median of 3 rounds, 200 calls per round (after 50 warm-up calls)
+method                       mean ms   p95 ms  jitter ms      calls/s  bytes/call
+XML-RPC (direct)                9.65    12.53       0.94        103.6         306
+REST/JSON (direct)              9.92    11.48       1.66        100.8          54
+XML-RPC via logical name       13.85    15.66       0.90         72.2         306
+Via logical name minus direct XML-RPC = cost of transparency (one extra naming lookup per call).

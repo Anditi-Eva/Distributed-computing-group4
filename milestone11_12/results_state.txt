@@ -1,0 +1,7 @@
+﻿mode      delay_ms  write ms  stale-read rate  messages/write
+strong           0     17.10             0.00               2
+strong          20     37.86             0.00               2
+strong         100    117.33             0.00               2
+eventual         0      3.44             0.02               2
+eventual        20      3.48             1.00               2
+eventual       100      4.08             1.00               2
