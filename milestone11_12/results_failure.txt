@@ -1,0 +1,18 @@
+﻿EXPERIMENT A: storage. Core data node crashes at 2 s, re-replication at 3 s, node restarts at 5 s.
+  t=2s  FAILURE: core data node killed
+  t=3s  RECOVERY: 10 block copies re-created in 3.43 s
+  t=5s  core data node restarted
+  baseline R=1  availability 0.500   longest outage 7.80 s
+  proposed R=2  availability 1.000   longest outage 0.00 s
+
+EXPERIMENT B: RPC. Owner (edge) crashes at 2 s, restarts at 8 s; client uses the logical name.
+  t=2s  FAILURE: edge worker (owner) killed
+  t=8s  edge worker restarted
+  availability 0.978   slowest client call (outage hidden by retry) 6.55 s
+  naming event  12:20:16  SUSPECT core
+  naming event  12:20:21  DEAD core
+  naming event  12:20:24  RECOVERED core
+  naming event  12:20:32  SUSPECT edge
+  naming event  12:20:36  DEAD edge
+  naming event  12:20:36  FAILOVER slice://demo -> core
+  naming event  12:20:37  RECOVERED edge
